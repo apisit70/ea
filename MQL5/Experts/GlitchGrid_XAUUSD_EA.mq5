@@ -13,13 +13,6 @@
 
 //================================= INPUTS ==================================
 
-enum ENUM_GLITCH_MODE
-  {
-   GLITCH_ZERO_CROSS,   // buffer crosses zero
-   GLITCH_LEVEL_CROSS,  // buffer crosses Up/Down level
-   GLITCH_COLOR_BUFFER  // separate color/state buffer (0=down,1=up)
-  };
-
 enum ENUM_TP_MODE
   {
    TP_MONEY,      // close basket at floating profit target (account currency)
@@ -28,11 +21,11 @@ enum ENUM_TP_MODE
 
 input group "=== Indicators ==="
 input string           InpGlitchIndicatorName = "GlitchIndex";   // Glitch Index file name in MQL5\Indicators
-input int              InpGlitchBufferIndex   = 0;               // Glitch: main buffer index
-input ENUM_GLITCH_MODE InpGlitchMode          = GLITCH_ZERO_CROSS;// Glitch: signal mode
-input double           InpGlitchUpLevel       = 0.0;             // Glitch: up level (LEVEL_CROSS mode)
-input double           InpGlitchDownLevel     = 0.0;             // Glitch: down level (LEVEL_CROSS mode)
-input int              InpGlitchColorBuffer   = 1;               // Glitch: color/state buffer index (COLOR_BUFFER mode)
+input int              InpGlitchSmaPeriod     = 30;              // Glitch: Average period (matches indicator's inpSmaPeriod)
+input double           InpGlitchLevel1        = 2.0;             // Glitch: Level 1 (mild, matches indicator's inpLevel1)
+input double           InpGlitchLevel2        = 5.0;             // Glitch: Level 2 (strong, matches indicator's inpLevel2)
+input bool             InpGlitchRequireStrong = false;           // Glitch: only trade on strong-zone crosses (color 1/4), ignore mild (2/3)
+input int              InpGlitchColorBuffer   = 1;               // Glitch: color-state buffer index (0=neutral,1=strong bull,2=mild bull,3=mild bear,4=strong bear)
 
 input string           InpTMAIndicatorName    = "TMA_Bands";     // TMA Bands file name in MQL5\Indicators
 input int              InpTMAPeriod           = 20;              // TMA: period
@@ -80,7 +73,7 @@ int OnInit()
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(50);
 
-   hGlitch = iCustom(_Symbol, _Period, InpGlitchIndicatorName);
+   hGlitch = iCustom(_Symbol, _Period, InpGlitchIndicatorName, InpGlitchSmaPeriod, InpGlitchLevel1, InpGlitchLevel2);
    hTMA    = iCustom(_Symbol, _Period, InpTMAIndicatorName, InpTMAPeriod, InpTMADeviations);
    hStdDev = iStdDev(_Symbol, _Period, InpStdDevPeriod, 0, MODE_SMA, PRICE_CLOSE);
 
@@ -234,41 +227,36 @@ bool SpreadOK()
    return(spread <= InpMaxSpreadPoints);
   }
 //+------------------------------------------------------------------+
-//| Read Glitch Index signal from the last CLOSED bar (shift = 1)    |
+//| Read Glitch Index signal from the last CLOSED bar (shift = 1).   |
+//| Uses the indicator's own color-state buffer:                    |
+//| 0=neutral, 1=strong bull, 2=mild bull, 3=mild bear, 4=strong bear|
+//| A signal fires the bar the color newly ENTERS a bull/bear zone.  |
 //+------------------------------------------------------------------+
 bool GetGlitchSignal(bool &bullish, bool &bearish)
   {
    bullish = false; bearish = false;
-   double main0[], main1[], main2[];
-   ArraySetAsSeries(main0, true);
+   double col[];
+   ArraySetAsSeries(col, true);
+   if(CopyBuffer(hGlitch, InpGlitchColorBuffer, 1, 2, col) < 2) return(false);
 
-   switch(InpGlitchMode)
+   int cPrev = (int)MathRound(col[1]);
+   int cCur  = (int)MathRound(col[0]);
+
+   bool wasBull, isBull, wasBear, isBear;
+   if(InpGlitchRequireStrong)
      {
-      case GLITCH_ZERO_CROSS:
-        {
-         if(CopyBuffer(hGlitch, InpGlitchBufferIndex, 1, 2, main0) < 2) return(false);
-         bullish = (main0[1] <= 0.0 && main0[0] > 0.0);
-         bearish = (main0[1] >= 0.0 && main0[0] < 0.0);
-         return(true);
-        }
-      case GLITCH_LEVEL_CROSS:
-        {
-         if(CopyBuffer(hGlitch, InpGlitchBufferIndex, 1, 2, main0) < 2) return(false);
-         bullish = (main0[1] <= InpGlitchUpLevel && main0[0] > InpGlitchUpLevel);
-         bearish = (main0[1] >= InpGlitchDownLevel && main0[0] < InpGlitchDownLevel);
-         return(true);
-        }
-      case GLITCH_COLOR_BUFFER:
-        {
-         double col0[];
-         ArraySetAsSeries(col0, true);
-         if(CopyBuffer(hGlitch, InpGlitchColorBuffer, 1, 2, col0) < 2) return(false);
-         bullish = (col0[1] != 1.0 && col0[0] == 1.0);
-         bearish = (col0[1] != 0.0 && col0[0] == 0.0);
-         return(true);
-        }
+      isBull  = (cCur  == 1); wasBull = (cPrev == 1);
+      isBear  = (cCur  == 4); wasBear = (cPrev == 4);
      }
-   return(false);
+   else
+     {
+      isBull  = (cCur  == 1 || cCur  == 2); wasBull = (cPrev == 1 || cPrev == 2);
+      isBear  = (cCur  == 3 || cCur  == 4); wasBear = (cPrev == 3 || cPrev == 4);
+     }
+
+   bullish = isBull && !wasBull;
+   bearish = isBear && !wasBear;
+   return(true);
   }
 //+------------------------------------------------------------------+
 void OnTick()

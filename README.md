@@ -2,7 +2,7 @@
 
 EA สำหรับ MetaTrader 5, symbol **XAUUSD**, timeframe **M5** สร้างจากอินดิเคเตอร์ที่แนบมา:
 
-- `MQL5/Indicators/GlitchIndex.ex5` — ไฟล์คอมไพล์ (ผู้เขียนเดิม: mladen) ใช้เป็นสัญญาณเข้าเทรดหลัก
+- `MQL5/Indicators/GlitchIndex.ex5` — ไฟล์คอมไพล์ (ผู้เขียนเดิม: mladen) ใช้เป็นสัญญาณเข้าเทรดหลัก (`GlitchIndex_source.mq5` คือ source จริงที่ใช้ยืนยัน logic)
 - `MQL5/Indicators/TMA_Bands.mq5` — แถบ Triangular MA ใช้กรองสัญญาณ (ต้องราคาวิ่งเลยแถบก่อนถึงจะเข้าไม้)
 - `MQL5/Indicators/StdDev.mq5` — วัดความผันผวน ใช้เป็นตัวกรองสภาพตลาด
 
@@ -17,15 +17,25 @@ EA อยู่ที่ `MQL5/Experts/GlitchGrid_XAUUSD_EA.mq5`
 4. เปิดชาร์ต XAUUSD M5 → ลาก EA เข้าไป → เปิด "Allow Algo Trading"
 5. **บัญชีต้องเป็นแบบ Hedging** ไม่ใช่ Netting เพราะ EA เปิด Buy และ Sell พร้อมกันได้ในเวลาเดียวกัน (ถ้าเป็น Netting ออเดอร์ฝั่งตรงข้ามจะไปหักลบกันแทนที่จะถือคู่กัน)
 
-## จุดสำคัญที่ต้องตรวจสอบเอง (เพราะไฟล์ .ex5 เข้ารหัสไว้ อ่าน source ไม่ได้)
+## Glitch Index — ยืนยันจาก source จริงแล้ว (`GlitchIndex_source.mq5`)
 
-`GlitchIndex.ex5` เป็นไฟล์คอมไพล์แล้ว ผมไม่สามารถอ่าน logic ภายในได้ว่า buffer ไหนคือสัญญาณซื้อ/ขายจริง ๆ
-จึงตั้งค่า default ไว้เป็น **buffer 0, โหมด zero-cross** (ตัดขึ้น/ลงเส้น 0 = สัญญาณซื้อ/ขาย) ซึ่งเป็นค่าที่พบบ่อยที่สุดสำหรับอินดิเคเตอร์ประเภทนี้ของ mladen — **แต่คุณควรเปิด Data Window ในชาร์ตแล้วเทียบค่ากับสีที่เห็นบนอินดิเคเตอร์ ว่าตรงกับพฤติกรรมจริงหรือไม่** ถ้าไม่ตรง ปรับได้ที่ input โดยไม่ต้องแก้โค้ด:
+ผู้ใช้ส่ง source (.mq5) ตัวจริงมาให้ภายหลัง ทำให้รู้ logic ที่แน่นอน (ไม่ต้องเดาอีกต่อไป):
 
-- `InpGlitchBufferIndex` — เลข buffer ที่จะอ่าน
-- `InpGlitchMode` — `GLITCH_ZERO_CROSS` / `GLITCH_LEVEL_CROSS` / `GLITCH_COLOR_BUFFER`
-- `InpGlitchUpLevel` / `InpGlitchDownLevel` — ถ้าใช้โหมด level cross
-- `InpGlitchColorBuffer` — ถ้าใช้โหมด color buffer (อ่านค่าสถานะ 0/1)
+- คำนวณค่า `val = (close - sma*roc) / close * 100` แล้วจัดสถานะสีลง buffer:
+  - `val > Level2` → สี LimeGreen, color-state **1** (bull แรง)
+  - `val > Level1` → สี Green, color-state **2** (bull อ่อน)
+  - `val < -Level2` → สี OrangeRed, color-state **4** (bear แรง)
+  - `val < -Level1` → สี FireBrick, color-state **3** (bear อ่อน)
+  - นอกนั้น → สีเทา, color-state **0** (เฉย ๆ)
+  - ค่า default ของอินดิเคเตอร์เอง: `inpSmaPeriod=30, inpLevel1=2, inpLevel2=5`
+- Buffer 0/2 = ค่าตัวเลข (`histo`/`val`), **buffer 1/3 = color-state (0-4)** ที่ EA ใช้อ่านสัญญาณจริง
+
+EA เรียก `iCustom` พร้อมส่งพารามิเตอร์ตรงตามอินดิเคเตอร์ (`InpGlitchSmaPeriod`, `InpGlitchLevel1`, `InpGlitchLevel2` — ค่า default ตรงกับอินดิเคเตอร์เป๊ะ) แล้วอ่าน **color-state buffer** (`InpGlitchColorBuffer`, default 1) สัญญาณจะเกิด **ตอนสีเปลี่ยนเข้าโซนใหม่ครั้งแรก** (เช่น จากเทา/แดง กลายเป็นเขียวครั้งแรก = สัญญาณซื้อ) ไม่ใช่ทุกแท่งที่ยังอยู่ในโซนสีเดิม:
+
+- `InpGlitchRequireStrong = false` (default) → ใช้ทั้งโซนอ่อน (2/3) และแรง (1/4) เป็นสัญญาณ
+- `InpGlitchRequireStrong = true` → รอเฉพาะโซนแรง (color 1 หรือ 4) เท่านั้นถึงจะเข้าไม้ (สัญญาณน้อยลงแต่มั่นใจกว่า)
+
+ถ้าคุณปรับ `inpSmaPeriod/inpLevel1/inpLevel2` ของอินดิเคเตอร์บนชาร์ตเอง ให้ปรับ `InpGlitchSmaPeriod/InpGlitchLevel1/InpGlitchLevel2` ใน EA ให้ตรงกันด้วย ไม่งั้น EA จะอ่านค่าจากอินดิเคเตอร์คนละชุดกับที่แสดงบนชาร์ต
 
 ## ระบบแก้ไม้ (Recovery / Grid) — ตอบคำถาม "buy sell พร้อมกันได้"
 
